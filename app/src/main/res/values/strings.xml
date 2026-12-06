@@ -438,4 +438,12 @@
     <string name="backup_apks_to">Back up APK files (with splits) to %1$s?</string>
     <string name="choose_folder">Choose folder…</string>
     <string name="choose_this_folder">Select</string>
+    <string name="install_method">Install method</string>
+    <string name="install_system">System installer</string>
+    <string name="install_shizuku">Shizuku</string>
+    <string name="install_dhizuku">Dhizuku</string>
+    <string name="install_root">Root</string>
+    <string name="installing">Installing…</string>
+    <string name="install_done">Installed</string>
+    <string name="install_failed">Install failed: %1$s</string>
 </resources>

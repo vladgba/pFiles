@@ -61,6 +61,8 @@ kotlin {
 dependencies {
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+    implementation("io.github.iamr0s:Dhizuku-API:2.5.3")
+    implementation("org.lsposed.hiddenapibypass:hiddenapibypass:4.3")
     implementation("net.lingala.zip4j:zip4j:2.11.6")
     // Read-only 7z and RAR4. R8 keeps only the 7z reader and its decoders out of Commons Compress.
     implementation("org.apache.commons:commons-compress:1.28.0")

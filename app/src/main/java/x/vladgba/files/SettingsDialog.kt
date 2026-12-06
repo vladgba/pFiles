@@ -284,6 +284,23 @@ object SettingsDialog {
         }
         container.addView(shizukuRow)
 
+        val installNames = arrayOf(R.string.install_system, R.string.install_shizuku, R.string.install_dhizuku, R.string.install_root)
+            .map { activity.getString(it) }.toTypedArray()
+        val installSubtitle = TextView(activity).apply {
+            text = installNames[Installers.method(activity).coerceIn(0, 3)]
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            alpha = 0.7f
+        }
+        container.addView(actionRow(activity, activity.getString(R.string.install_method), installSubtitle) {
+            AlertDialog.Builder(activity)
+                .setTitle(R.string.install_method)
+                .setSingleChoiceItems(installNames, Installers.method(activity).coerceIn(0, 3)) { d, which ->
+                    Installers.setMethod(activity, which)
+                    installSubtitle.text = installNames[which]
+                    d.dismiss()
+                }.show()
+        })
+
         val aboutSubtitle = TextView(activity).apply {
             text = activity.getString(R.string.about)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)

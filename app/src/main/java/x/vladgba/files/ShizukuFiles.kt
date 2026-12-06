@@ -21,6 +21,7 @@ import rikka.shizuku.Shizuku
 import java.io.File
 import java.io.IOException
 import java.io.FileOutputStream
+import java.io.FileInputStream
 import java.io.InputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -132,6 +133,15 @@ class ShizukuFileService : Binder() {
                     reply.writeNoException()
                     reply.writeInt(if (result) 1 else 0)
                 }
+                ShizukuFiles.INSTALL -> {
+                    val file = File(data.readString() ?: "")
+                    val p = ProcessBuilder("pm", "install", "-r", "-S", file.length().toString()).redirectErrorStream(true).start()
+                    FileInputStream(file).use { i -> p.outputStream.use { o -> i.copyTo(o, 64 * 1024) } }
+                    val out = p.inputStream.bufferedReader().readText()
+                    p.waitFor()
+                    reply.writeNoException()
+                    reply.writeString(out)
+                }
                 else -> return super.onTransact(code, data, reply, flags)
             }
             return true
@@ -206,6 +216,7 @@ object ShizukuFiles {
     const val ZIP = LIST + 11
     const val EXTRACT = LIST + 12
     const val ARCHIVE_PASSWORD = LIST + 13
+    const val INSTALL = LIST + 14
     private const val REQUEST = 712
 
     @Volatile private var service: IBinder? = null
@@ -224,6 +235,10 @@ object ShizukuFiles {
     fun useFor(file: File) = available() && (privatePath.isEmpty() ||
         !file.absolutePath.startsWith("$privatePath/"))
 
+    private fun notifyChange() {
+        mainHandler.post { onChange?.invoke() }
+    }
+
     fun init(ctx: Context) {
         if (initialized) return
         initialized = true
@@ -232,10 +247,15 @@ object ShizukuFiles {
         Shizuku.addBinderReceivedListenerSticky { bindIfAllowed(app) }
         Shizuku.addBinderDeadListener {
             Log.w(TAG, "Shizuku binder disconnected")
-            service = null; binding = false; connected = CountDownLatch(1); onChange?.invoke()
+            service = null; binding = false; connected = CountDownLatch(1); notifyChange()
         }
         Shizuku.addRequestPermissionResultListener { code, result ->
-            if (code == REQUEST && result == PackageManager.PERMISSION_GRANTED) bindIfAllowed(app)
+            if (code == REQUEST) {
+                if (result == PackageManager.PERMISSION_GRANTED) bindIfAllowed(app)
+                else mainHandler.post {
+                    Toast.makeText(app, "Shizuku permission denied. Grant it in Shizuku Manager.", Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 
@@ -247,8 +267,18 @@ object ShizukuFiles {
             return
         }
         try {
-            if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) bindIfAllowed(activity)
-            else Shizuku.requestPermission(REQUEST)
+            if (Shizuku.isPreV11()) {
+                Toast.makeText(activity, "Shizuku v11+ is required", Toast.LENGTH_LONG).show()
+                return
+            }
+            if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                bindIfAllowed(activity)
+            } else {
+                if (Shizuku.shouldShowRequestPermissionRationale()) {
+                    Toast.makeText(activity, "Please grant Shizuku permission in Shizuku Manager", Toast.LENGTH_LONG).show()
+                }
+                Shizuku.requestPermission(REQUEST)
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Shizuku permission check failed: ${e.javaClass.simpleName}")
             Toast.makeText(activity, R.string.shizuku_not_running, Toast.LENGTH_LONG).show()
@@ -262,34 +292,34 @@ object ShizukuFiles {
             binding = true
             Log.i(TAG, "Binding file service")
             val args = Shizuku.UserServiceArgs(ComponentName(ctx, ShizukuFileService::class.java))
-                .tag("pfiles-file-access").version(2).daemon(false)
+                .processNameSuffix("files").tag("pfiles-file-access").version(2).daemon(false)
             Shizuku.bindUserService(args, object : ServiceConnection {
                 override fun onServiceConnected(name: ComponentName, binder: IBinder) {
                     Log.i(TAG, "File service connected; alive=${binder.isBinderAlive}")
                     service = binder
                     connected.countDown()
                     binding = false
-                    onChange?.invoke()
+                    notifyChange()
                 }
                 override fun onServiceDisconnected(name: ComponentName) {
                     Log.w(TAG, "File service disconnected")
                     service = null
                     connected = CountDownLatch(1)
                     binding = false
-                    onChange?.invoke()
+                    notifyChange()
                 }
             })
             mainHandler.postDelayed({
                 if (binding && !available()) {
                     Log.e(TAG, "File service connection timed out")
                     binding = false
-                    onChange?.invoke()
+                    notifyChange()
                 }
             }, 8000)
         } catch (e: Exception) {
-            Log.e(TAG, "File service binding failed: ${e.javaClass.simpleName}")
+            Log.e(TAG, "File service binding failed", e)
             binding = false
-            onChange?.invoke()
+            notifyChange()
         }
     }
 
@@ -326,6 +356,7 @@ object ShizukuFiles {
     fun isDirectory(file: File) = stat(file)?.optBoolean("dir") ?: file.isDirectory
     fun exists(file: File) = stat(file)?.optBoolean("exists") ?: FileOps.existsNoFollow(file)
     fun isLink(file: File) = stat(file)?.optBoolean("link") ?: false
+    fun install(file: File): String? = call(INSTALL, { it.writeString(file.path) }, { it.readString() })
     fun mkdir(file: File) = call(MKDIR, { it.writeString(file.path) }, { it.readInt() != 0 }) ?: false
     fun mkdirs(file: File) = call(MKDIRS, { it.writeString(file.path) }, { it.readInt() != 0 }) ?: false
     fun create(file: File) = call(CREATE, { it.writeString(file.path) }, { it.readInt() != 0 }) ?: false

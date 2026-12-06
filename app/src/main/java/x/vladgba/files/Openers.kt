@@ -293,6 +293,8 @@ object Openers {
             Toast.makeText(a, R.string.cannot_open, Toast.LENGTH_SHORT).show()
             return
         }
+        val method = Installers.method(a)
+        if (method != Installers.SYSTEM) { Installers.install(a, f, method); return }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             if (!a.packageManager.canRequestPackageInstalls()) {
                 val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
