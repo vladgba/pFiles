@@ -114,6 +114,11 @@ class MainActivity : Activity(), Panel.Host {
         if (state == null) {
             val volumes = Storage.volumes(this)
             Thread { try { Trash.purgeOld(volumes) } catch (_: Exception) {} }.start()
+            if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1002)
+            }
         }
     }
 
@@ -1146,7 +1151,10 @@ class MainActivity : Activity(), Panel.Host {
     /** Run a blocking op off the UI thread; [op] returns the number of failures. */
     private fun runOp(op: () -> Int) {
         busy(true)
+        OpProgress.cancelled = false
+        FileOpsService.start(this)
         OpProgress.sink = { text, percent ->
+            FileOpsService.update(applicationContext, text, percent)
             ui.post {
                 opStatus.text = if (percent >= 0) "$text · $percent%" else text
                 opStatus.visibility = View.VISIBLE
@@ -1155,7 +1163,7 @@ class MainActivity : Activity(), Panel.Host {
             }
         }
         worker.execute {
-            val failed = try { op() } catch (e: Exception) { -1 }
+            val failed = try { op() } catch (e: Exception) { -1 } finally { FileOpsService.stop(applicationContext) }
             OpProgress.sink = null
             ui.post {
                 opStatus.visibility = View.GONE
