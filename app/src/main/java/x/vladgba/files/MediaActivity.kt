@@ -107,11 +107,27 @@ class MediaActivity : Activity() {
         video.setVideoPath(f.absolutePath)
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (MediaPlaybackService.isActive()) {
+            val activePath = MediaPlaybackService.activePath
+            val idx = if (activePath != null) files.indexOfFirst { it.absolutePath == activePath } else -1
+            if (idx >= 0) index = idx
+            resumeAt = MediaPlaybackService.currentPosition()
+            wasPlaying = MediaPlaybackService.isPlaying()
+            MediaPlaybackService.stop(this)
+            play(index)
+        }
+    }
+
     override fun onPause() {
-        // Leaving the screen pauses playback; the position survives rotation and process death.
         resumeAt = video.currentPosition
         wasPlaying = video.isPlaying
         video.pause()
+        val f = files.getOrNull(index)
+        if (!isFinishing && !isChangingConfigurations && f != null && MediaModule.isAudio(f) && wasPlaying) {
+            MediaPlaybackService.start(this, files, index, resumeAt)
+        }
         super.onPause()
     }
 
