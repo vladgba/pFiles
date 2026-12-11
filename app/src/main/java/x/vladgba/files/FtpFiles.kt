@@ -208,8 +208,13 @@ object FtpFiles {
         Thread {
             try {
                 val downloadClient = FtpClient(activity, resolved.config)
-                FileOutputStream(cachedFile).use { out ->
-                    downloadClient.download(resolved.remotePath, out)
+                val part = File(cachedFile.parentFile, cachedFile.name + ".part")
+                try {
+                    FileOutputStream(part).use { out -> downloadClient.download(resolved.remotePath, out) }
+                    if (!part.renameTo(cachedFile)) throw IOException("rename failed")
+                } catch (e: Exception) {
+                    part.delete() // a failed download must not leave a 0-byte or partial copy that could be saved back
+                    throw e
                 }
                 activity.runOnUiThread {
                     Openers.open(activity, cachedFile)

@@ -60,10 +60,12 @@ object FileOps {
             if (isInside(destDir, f)) { failed++; continue } // a folder into itself would recurse until MAX_DEPTH
             val p = if (existsNoFollow(File(destDir, f.name))) policy(f) else Policy.BOTH
             if (p == Policy.SKIP) continue
-            val target = if (p == Policy.REPLACE) File(destDir, f.name) else unique(destDir, f.name)
+            var target = if (p == Policy.REPLACE) File(destDir, f.name) else unique(destDir, f.name)
+            // Replacing an item with itself (copy into its own folder) would delete the only copy: keep both instead.
+            if (p == Policy.REPLACE && canon(target) == canon(f)) target = unique(destDir, f.name)
             val ok = if (p == Policy.REPLACE && target.isDirectory && f.isDirectory) {
                 copy(f, target, 0) && (!move || delete(f)) // merge: same-named files are overwritten
-            } else if (p == Policy.REPLACE && existsNoFollow(target) && !delete(target)) {
+            } else if (p == Policy.REPLACE && existsNoFollow(target) && !(target.isFile && f.isFile && !isLink(target)) && !delete(target)) {
                 false
             } else if (move) {
                 f.renameTo(target) || (copy(f, target, 0) && delete(f))
@@ -94,7 +96,9 @@ object FileOps {
     }
 
     private fun copy(src: File, dst: File, depth: Int): Boolean = try {
-        if (ShizukuFiles.isDirectory(src)) {
+        if (!ShizukuFiles.useFor(src) && !ShizukuFiles.useFor(dst) && existsNoFollow(dst) && canon(src) == canon(dst)) {
+            true // onto itself (a merge into its own folder, or a link to it): opening dst for writing would empty src
+        } else if (ShizukuFiles.isDirectory(src)) {
             if (depth > MAX_DEPTH || !(ShizukuFiles.isDirectory(dst) || dst.mkdirs() ||
                     (ShizukuFiles.useFor(dst) && ShizukuFiles.mkdirs(dst)))) {
                 false
@@ -106,17 +110,29 @@ object FileOps {
                     ?: run { ok = false }
                 ok
             }
-        } else {
+        } else if (ShizukuFiles.useFor(dst)) {
             ShizukuFiles.input(src).use { input ->
-                val output = if (ShizukuFiles.useFor(dst)) {
-                    val fd = ShizukuFiles.open(dst, ParcelFileDescriptor.MODE_WRITE_ONLY or
-                        ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE)
-                        ?: throw IOException("Cannot write file")
-                    ParcelFileDescriptor.AutoCloseOutputStream(fd)
-                } else dst.outputStream()
-                output.use { input.copyTo(it, 64 * 1024) }
+                val fd = ShizukuFiles.open(dst, ParcelFileDescriptor.MODE_WRITE_ONLY or
+                    ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE)
+                    ?: throw IOException("Cannot write file")
+                ParcelFileDescriptor.AutoCloseOutputStream(fd).use { input.copyTo(it, 64 * 1024) }
             }
-            if (!ShizukuFiles.useFor(dst)) dst.setLastModified(src.lastModified())
+            true
+        } else {
+            // Copy into a temp file and rename: a failed copy never leaves a 0-byte or half-written file,
+            // and an existing file being replaced stays intact until the new one is complete.
+            val tmp = File(dst.parentFile, ".${dst.name}.pfiles~")
+            try {
+                ShizukuFiles.input(src).use { input -> tmp.outputStream().use { input.copyTo(it, 64 * 1024) } }
+                tmp.setLastModified(src.lastModified())
+                if (!tmp.renameTo(dst)) throw IOException("rename failed")
+            } catch (e: IOException) {
+                tmp.delete()
+                throw e
+            } catch (e: SecurityException) {
+                tmp.delete()
+                throw e
+            }
             true
         }
     } catch (e: IOException) {
@@ -197,12 +213,16 @@ object FileOps {
         val f = try { file.canonicalFile } catch (e: IOException) { file }
         val tmp = File(f.parentFile, "." + f.name + ".pfiles~")
         try {
-            tmp.writeBytes(bytes)
-            if (f.canExecute()) tmp.setExecutable(true, false)
-            if (!tmp.renameTo(f)) throw IOException("rename failed")
+            java.io.FileOutputStream(tmp).use { it.write(bytes); it.flush(); it.fd.sync() }
         } catch (e: IOException) {
+            // Disk full or unwritable folder: do not fall back to writing over the original, that would empty it.
             tmp.delete()
-            f.writeBytes(bytes)
+            throw e
+        }
+        if (f.canExecute()) tmp.setExecutable(true, false)
+        if (!tmp.renameTo(f)) {
+            tmp.delete()
+            f.writeBytes(bytes) // folder is not writable for new files (rename needs it), but the file itself may be
         }
         true
         } catch (e: Exception) { false }
