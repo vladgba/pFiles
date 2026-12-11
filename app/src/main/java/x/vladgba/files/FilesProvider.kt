@@ -49,7 +49,10 @@ class FilesProvider : ContentProvider() {
     override fun openAssetFile(uri: Uri, mode: String): AssetFileDescriptor? {
         val f = file(uri)
         val pfd = openFile(uri, mode)
-        return AssetFileDescriptor(pfd, 0, ShizukuFiles.length(f))
+        // A writer opens the file truncated, so its length now is 0: declaring that would make Android drop
+        // every byte written afterwards. Only readers get a declared length.
+        val writing = mode.contains('w') || mode.contains('a')
+        return AssetFileDescriptor(pfd, 0, if (writing) AssetFileDescriptor.UNKNOWN_LENGTH else ShizukuFiles.length(f))
     }
 
     override fun openTypedAssetFile(uri: Uri, mimeTypeFilter: String, opts: Bundle?): AssetFileDescriptor? =
