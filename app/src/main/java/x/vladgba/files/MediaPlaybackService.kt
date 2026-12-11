@@ -8,9 +8,13 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.MediaMetadata
 import android.media.MediaPlayer
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import java.io.File
 
 /** Plays audio in the background when MediaActivity is left, with media notification controls. */
@@ -18,15 +22,50 @@ class MediaPlaybackService : Service() {
     private var player: MediaPlayer? = null
     private var files: List<String> = emptyList()
     private var index = 0
+    private var session: MediaSession? = null
+    private var prepared = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         ensureChannel(this)
+        session = MediaSession(this, "pFiles").apply {
+            setCallback(object : MediaSession.Callback() {
+                override fun onPlay() { if (prepared) player?.start(); refresh() }
+                override fun onPause() { if (prepared) player?.pause(); refresh() }
+                override fun onSkipToNext() { if (files.size > 1) playAt((index + 1) % files.size, 0) }
+                override fun onSkipToPrevious() { if (files.size > 1) playAt((index - 1 + files.size) % files.size, 0) }
+                override fun onSeekTo(pos: Long) { if (prepared) player?.seekTo(pos.toInt()); refresh() }
+                override fun onStop() { stopPlayback() }
+            })
+            isActive = true
+        }
     }
 
+    /** Publishes position, duration and state; the system draws the draggable seek bar from them. */
+    private fun publish() {
+        val s = session ?: return
+        val p = player
+        val ready = prepared && p != null
+        val dur = if (ready) p!!.duration.toLong() else 0L
+        val pos = if (ready) p!!.currentPosition.toLong() else 0L
+        val playing = ready && p!!.isPlaying
+        s.setMetadata(MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_TITLE, files.getOrNull(index)?.let { File(it).name } ?: "")
+            .putLong(MediaMetadata.METADATA_KEY_DURATION, dur).build())
+        s.setPlaybackState(PlaybackState.Builder()
+            .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
+                PlaybackState.ACTION_SEEK_TO or PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+                PlaybackState.ACTION_STOP)
+            .setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, pos, if (playing) 1f else 0f)
+            .build())
+    }
+
+    private fun refresh() { updateState(); updateNotification() }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        Log.i(TAG, "command ${intent?.action}")
         when (intent?.action) {
             ACTION_START -> {
                 files = intent.getStringArrayListExtra(EXTRA_PATHS) ?: emptyList()
@@ -41,10 +80,9 @@ class MediaPlaybackService : Service() {
             }
             ACTION_PLAY_PAUSE -> {
                 val p = player
-                if (p != null) {
+                if (p != null && prepared) {
                     if (p.isPlaying) p.pause() else p.start()
-                    updateState()
-                    updateNotification()
+                    refresh()
                 }
             }
             ACTION_NEXT -> if (files.size > 1) playAt((index + 1) % files.size, 0)
@@ -60,10 +98,12 @@ class MediaPlaybackService : Service() {
         val path = files[index]
         player?.release()
         player = null
+        prepared = false
         val mp = MediaPlayer()
         try {
             mp.setDataSource(path)
             mp.setOnPreparedListener {
+                prepared = true
                 if (seekToMs > 0) it.seekTo(seekToMs)
                 it.start()
                 activePlayer = it
@@ -74,16 +114,17 @@ class MediaPlaybackService : Service() {
                 if (index + 1 < files.size) playAt(index + 1, 0)
                 else stopPlayback()
             }
-            mp.setOnErrorListener { _, _, _ ->
+            mp.setOnErrorListener { _, what, extra ->
+                Log.e(TAG, "player error $what/$extra")
                 stopPlayback()
                 true
             }
             mp.prepareAsync()
             player = mp
-            activePlayer = mp
             updateState()
             updateNotification()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e(TAG, "playAt failed", e)
             mp.release()
             stopPlayback()
         }
@@ -95,6 +136,7 @@ class MediaPlaybackService : Service() {
     }
 
     private fun stopPlayback() {
+        Log.i(TAG, "stopPlayback", Throwable())
         player?.release()
         player = null
         activePlayer = null
@@ -110,10 +152,13 @@ class MediaPlaybackService : Service() {
         player = null
         activePlayer = null
         activePath = null
+        session?.release()
+        session = null
         super.onDestroy()
     }
 
     private fun startForegroundCompat() {
+        publish()
         val notif = buildNotification()
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
@@ -123,6 +168,7 @@ class MediaPlaybackService : Service() {
     }
 
     private fun updateNotification() {
+        publish()
         getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification())
     }
 
@@ -141,29 +187,35 @@ class MediaPlaybackService : Service() {
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL_ID)
         else @Suppress("DEPRECATION") Notification.Builder(this)
 
-        b.setSmallIcon(android.R.drawable.ic_media_play)
+        b.setSmallIcon(R.drawable.ic_music)
             .setContentTitle(title)
             .setContentText(if (files.size > 1) "${index + 1}/${files.size}" else getString(R.string.media_player))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openPi)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
 
         if (files.size > 1) {
-            b.addAction(action(android.R.drawable.ic_media_previous, "Prev", ACTION_PREV, 1))
+            b.addAction(action(R.drawable.ic_prev, "Prev", ACTION_PREV, 1))
         }
-        val playing = player?.isPlaying == true
+        val playing = prepared && player?.isPlaying == true
         b.addAction(
             action(
-                if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                if (playing) R.drawable.ic_pause else R.drawable.ic_play,
                 if (playing) "Pause" else "Play",
                 ACTION_PLAY_PAUSE,
                 2
             )
         )
         if (files.size > 1) {
-            b.addAction(action(android.R.drawable.ic_media_next, "Next", ACTION_NEXT, 3))
+            b.addAction(action(R.drawable.ic_next, "Next", ACTION_NEXT, 3))
         }
-        b.addAction(action(android.R.drawable.ic_menu_close_clear_cancel, "Stop", ACTION_STOP, 4))
+        b.addAction(action(R.drawable.ic_stop, "Stop", ACTION_STOP, 4))
+        val style = Notification.MediaStyle()
+        session?.let { style.setMediaSession(it.sessionToken) }
+        val playIdx = if (files.size > 1) 1 else 0
+        style.setShowActionsInCompactView(*(if (files.size > 1) intArrayOf(0, 1, 2) else intArrayOf(0)))
+        b.setStyle(style)
         return b.build()
     }
 
@@ -178,6 +230,7 @@ class MediaPlaybackService : Service() {
     }
 
     companion object {
+        private const val TAG = "pFiles-Media"
         private const val CHANNEL_ID = "media_playback"
         private const val NOTIF_ID = 4002
         private const val ACTION_START = "x.vladgba.files.MEDIA_START"
