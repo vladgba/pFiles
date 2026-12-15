@@ -195,7 +195,6 @@ class MediaActivity : Activity() {
         if (!isFinishing && !isChangingConfigurations && f != null && MediaModule.isAudio(f) && wasPlaying) {
             MediaPlaybackService.start(this, files, index, resumeAt)
         }
-        android.util.Log.i("pFiles-Media", "onPause finishing=$isFinishing playing=$wasPlaying audio=${f?.let(MediaModule::isAudio)}")
         super.onPause()
     }
 

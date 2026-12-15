@@ -65,17 +65,17 @@ class MediaPlaybackService : Service() {
     private fun refresh() { updateState(); updateNotification() }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        Log.i(TAG, "command ${intent?.action}")
         when (intent?.action) {
             ACTION_START -> {
                 files = intent.getStringArrayListExtra(EXTRA_PATHS) ?: emptyList()
                 index = intent.getIntExtra(EXTRA_INDEX, 0).coerceIn(0, (files.size - 1).coerceAtLeast(0))
                 val pos = intent.getIntExtra(EXTRA_POS, 0)
+                // startForegroundService() demands startForeground() even when there is nothing to play.
+                startForegroundCompat()
                 if (files.isEmpty()) {
-                    stopSelf()
+                    stopPlayback()
                     return START_NOT_STICKY
                 }
-                startForegroundCompat()
                 playAt(index, pos)
             }
             ACTION_PLAY_PAUSE -> {
@@ -102,6 +102,7 @@ class MediaPlaybackService : Service() {
         val mp = MediaPlayer()
         try {
             mp.setDataSource(path)
+            mp.setWakeMode(this, android.os.PowerManager.PARTIAL_WAKE_LOCK) // keep playing with the screen off
             mp.setOnPreparedListener {
                 prepared = true
                 if (seekToMs > 0) it.seekTo(seekToMs)
@@ -136,7 +137,6 @@ class MediaPlaybackService : Service() {
     }
 
     private fun stopPlayback() {
-        Log.i(TAG, "stopPlayback", Throwable())
         player?.release()
         player = null
         activePlayer = null
