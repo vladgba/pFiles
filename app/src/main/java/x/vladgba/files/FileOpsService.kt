@@ -28,17 +28,21 @@ class FileOpsService : Service() {
                 nm.notify(NOTIF_ID, buildNotification("Cancelling...", -1))
             }
             ACTION_STOP -> {
+                running = false
                 if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE)
                 else @Suppress("DEPRECATION") stopForeground(true)
                 stopSelf()
             }
             ACTION_UPDATE -> {
+                // A late update after the operation ended must not revive the notification.
+                if (!running) { stopSelf(); return START_NOT_STICKY }
                 val text = intent.getStringExtra(EXTRA_TEXT) ?: getString(R.string.app_name)
                 val percent = intent.getIntExtra(EXTRA_PERCENT, -1)
                 val nm = getSystemService(NotificationManager::class.java)
                 nm.notify(NOTIF_ID, buildNotification(text, percent))
             }
             else -> {
+                running = true
                 val text = intent?.getStringExtra(EXTRA_TEXT) ?: getString(R.string.app_name)
                 val notif = buildNotification(text, -1)
                 if (Build.VERSION.SDK_INT >= 29) {
@@ -91,6 +95,7 @@ class FileOpsService : Service() {
         private const val EXTRA_TEXT = "text"
         private const val EXTRA_PERCENT = "percent"
         @Volatile private var lastUpdateMs = 0L
+        @Volatile private var running = false
 
         private fun ensureChannel(ctx: Context) {
             if (Build.VERSION.SDK_INT >= 26) {
@@ -109,6 +114,7 @@ class FileOpsService : Service() {
         }
 
         fun update(ctx: Context, text: String, percent: Int) {
+            if (!running) return
             val now = System.currentTimeMillis()
             if (now - lastUpdateMs < 350 && percent in 0..99) return
             lastUpdateMs = now

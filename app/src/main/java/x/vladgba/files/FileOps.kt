@@ -56,6 +56,7 @@ object FileOps {
         var failed = 0
         val destCanon = canon(destDir)
         for (f in src) {
+            if (OpProgress.cancelled) break // the notification's Cancel button; finished files stay, none is half written
             if (move && f.parentFile?.let(::canon) == destCanon) continue // cut + paste in place: nothing to do
             if (isInside(destDir, f)) { failed++; continue } // a folder into itself would recurse until MAX_DEPTH
             val p = if (existsNoFollow(File(destDir, f.name))) policy(f) else Policy.BOTH
@@ -80,6 +81,7 @@ object FileOps {
     fun deleteAll(files: List<File>): Int {
         var failed = 0
         files.forEachIndexed { i, f ->
+            if (OpProgress.cancelled) return@forEachIndexed
             OpProgress.report("${f.name} (${i + 1}/${files.size})", i * 100 / files.size)
             if (!delete(f)) failed++
         }
@@ -106,7 +108,7 @@ object FileOps {
                 var ok = true
                 val children = if (ShizukuFiles.useFor(src)) ShizukuFiles.list(src)?.map { it.file }
                     else src.listFiles()?.toList()
-                children?.forEach { if (!copy(it, File(dst, it.name), depth + 1)) ok = false }
+                children?.forEach { if (!OpProgress.cancelled && !copy(it, File(dst, it.name), depth + 1)) ok = false }
                     ?: run { ok = false }
                 ok
             }
