@@ -13,7 +13,9 @@ import android.text.format.Formatter
 import android.view.Menu
 import android.view.MenuItem
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.webkit.MimeTypeMap
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.LinearLayout
@@ -63,6 +65,10 @@ class MarkdownActivity : Activity() {
                 javaScriptEnabled = false
                 allowFileAccess = true
                 allowContentAccess = false
+                loadsImagesAutomatically = true
+                blockNetworkImage = false
+                // Web images over plain http inside our https page would be blocked as mixed content.
+                mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 builtInZoomControls = true
                 displayZoomControls = false
                 defaultTextEncodingName = "UTF-8"
@@ -74,6 +80,31 @@ class MarkdownActivity : Activity() {
 
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                     if (Build.VERSION.SDK_INT >= 24) handleUrl(request.url.toString()) else false
+
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                    val uri = request.url
+                    // Every local URL is https://local.pfiles/<absolute path>: relative links resolve against the
+                    // document's folder, absolute paths stay absolute, file:// links are rewritten to it.
+                    if (uri.scheme != "https" || uri.host != LOCAL_HOST) return null
+                    val target = File(uri.path ?: return null)
+                    val useShizuku = ShizukuFiles.useFor(target)
+                    if (!useShizuku && !target.isFile) return null
+                    val ext = target.extension.lowercase()
+                    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: when (ext) {
+                        "svg" -> "image/svg+xml"
+                        "webp" -> "image/webp"
+                        "png" -> "image/png"
+                        "jpg", "jpeg" -> "image/jpeg"
+                        "gif" -> "image/gif"
+                        else -> "application/octet-stream"
+                    }
+                    return try {
+                        val stream = if (useShizuku) ShizukuFiles.input(target) else target.inputStream()
+                        WebResourceResponse(mime, null, 200, "OK", mapOf("Access-Control-Allow-Origin" to "*"), stream)
+                    } catch (e: Exception) {
+                        null
+                    }
+                }
             }
         }
 
@@ -142,14 +173,18 @@ class MarkdownActivity : Activity() {
     }
 
     private fun showHtml(html: String) {
-        val baseDir = file.parentFile
-        val baseUrl = if (baseDir != null) {
-            val u = baseDir.toURI().toString()
-            if (u.endsWith("/")) u else "$u/"
-        } else {
-            "about:blank"
-        }
-        web.loadDataWithBaseURL(baseUrl, html, "text/html", "UTF-8", null)
+        val dir = sourceDir()
+        val baseUrl = if (dir != null) "https://$LOCAL_HOST" + Uri.encode(dir.absolutePath.trimEnd('/') + "/", "/") else "about:blank"
+        // file:// sources would be blocked from an https page; serve them through the same local host.
+        val local = FILE_SRC.matcher(html).replaceAll("$1https://$LOCAL_HOST/")
+        web.loadDataWithBaseURL(baseUrl, local, "text/html", "UTF-8", null)
+    }
+
+    /** Folder that relative image paths refer to: the original file's folder even when we show a cached copy. */
+    private fun sourceDir(): File? {
+        val t = Openers.target(file)
+        if (t != null && t.scheme == "content" && t.authority == "$packageName.files") t.path?.let { return File(it).parentFile }
+        return file.parentFile
     }
 
     private fun decodeUtf8OrLatin1(b: ByteArray): String {
@@ -165,8 +200,16 @@ class MarkdownActivity : Activity() {
         }
     }
 
-    private fun handleUrl(url: String): Boolean {
-        if (url.startsWith("about:blank#") || url.startsWith("#")) return false
+    private fun handleUrl(url0: String): Boolean {
+        if (url0.startsWith("about:blank#") || url0.startsWith("#")) return false
+        var url = url0
+        val parsed = try { Uri.parse(url0) } catch (_: Exception) { return true }
+        if (parsed.scheme == "https" && parsed.host == LOCAL_HOST) {
+            // A local link: "#id" resolves to the folder itself, that is an anchor on this page.
+            val p = parsed.path ?: "/"
+            if (parsed.fragment != null && (p.endsWith("/") || sameFile(File(p), file))) return false
+            url = Uri.Builder().scheme("file").path(p).fragment(parsed.fragment).build().toString()
+        }
         val uri = try { Uri.parse(url) } catch (_: Exception) { return true }
         val scheme = uri.scheme?.lowercase()
 
@@ -291,6 +334,8 @@ class MarkdownActivity : Activity() {
     }
 
     private companion object {
+        const val LOCAL_HOST = "local.pfiles"
+        val FILE_SRC: java.util.regex.Pattern = java.util.regex.Pattern.compile("(?i)((?:src|href)\\s*=\\s*[\"']?)file:///?")
         const val M_FIND = 1
         const val M_FIND_NEXT = 2
         const val M_BIGGER = 3
